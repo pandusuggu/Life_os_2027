@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Search, Trash2, Upload, Download, Film } from 'lucide-react';
+import { Plus, Search, Trash2, Upload, Download, Film, Sparkles, RefreshCw } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../api/client';
 import { MovieItem } from '../types';
 import { Modal, ConfirmDialog } from '../components/Modal';
@@ -26,6 +26,9 @@ export const MovieCollectionPage: React.FC = () => {
 
   const [showAdd, setShowAdd] = useState(false);
   const [form, setForm] = useState(EMPTY_MOVIE);
+  const [findingPoster, setFindingPoster] = useState(false);
+  const [savingMovie, setSavingMovie] = useState(false);
+  const [fetchingCardId, setFetchingCardId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<MovieItem | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const { showToast } = useToast();
@@ -52,8 +55,9 @@ export const MovieCollectionPage: React.FC = () => {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSavingMovie(true);
     try {
-      await apiFetch('/api/movies', {
+      const created = await apiFetch<MovieItem>('/api/movies', {
         method: 'POST',
         body: JSON.stringify({
           title: form.title,
@@ -68,9 +72,54 @@ export const MovieCollectionPage: React.FC = () => {
       setShowAdd(false);
       setForm(EMPTY_MOVIE);
       await load();
-      showToast('Movie added to collection!');
+      showToast(
+        created.poster_url
+          ? 'Movie added with poster!'
+          : 'Movie added! (No matching poster found automatically.)'
+      );
     } catch (err: any) {
       showToast(err.message, 'error');
+    } finally {
+      setSavingMovie(false);
+    }
+  };
+
+  const handlePreviewPoster = async () => {
+    if (!form.title.trim()) {
+      showToast('Enter a movie title first', 'error');
+      return;
+    }
+    setFindingPoster(true);
+    try {
+      const params = new URLSearchParams({ title: form.title.trim() });
+      if (form.release_year) params.set('release_year', form.release_year);
+      if (form.language) params.set('language', form.language);
+      const res = await apiFetch<{ poster_url: string }>(`/api/movies/poster-preview?${params.toString()}`);
+      if (res.poster_url) {
+        setForm((prev) => ({ ...prev, poster_url: res.poster_url }));
+        showToast('Found a matching movie poster!');
+      } else {
+        showToast('No poster found automatically — you can paste a URL.', 'error');
+      }
+    } catch (err: any) {
+      showToast(err.message, 'error');
+    } finally {
+      setFindingPoster(false);
+    }
+  };
+
+  const handleFetchCardPoster = async (m: MovieItem) => {
+    setFetchingCardId(m.id);
+    try {
+      const updated = await apiFetch<MovieItem>(`/api/movies/${m.id}/fetch-poster`, {
+        method: 'POST',
+      });
+      setMovies((prev) => prev.map((item) => (item.id === m.id ? updated : item)));
+      showToast(`Poster updated for "${m.title}"!`);
+    } catch (err: any) {
+      showToast(err.message || 'Could not find a poster', 'error');
+    } finally {
+      setFetchingCardId(null);
     }
   };
 
@@ -164,12 +213,39 @@ export const MovieCollectionPage: React.FC = () => {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {movies.map((m) => (
-            <div key={m.id} className="card overflow-hidden flex flex-col">
+            <div key={m.id} className="group card overflow-hidden flex flex-col">
               {m.poster_url ? (
-                <img src={m.poster_url} alt={m.title} className="h-48 w-full object-cover" />
+                <div className="relative h-56 w-full bg-slate-900">
+                  <img
+                    src={m.poster_url}
+                    alt={m.title}
+                    className="h-full w-full object-cover"
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = 'none';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingCardId === m.id}
+                    onClick={() => handleFetchCardPoster(m)}
+                    className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 rounded-lg bg-black/65 p-1.5 text-white hover:bg-black/85 transition"
+                    title="Refresh movie poster"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${fetchingCardId === m.id ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
               ) : (
-                <div className="h-36 w-full bg-slate-100 dark:bg-slate-800/80 flex items-center justify-center">
+                <div className="h-44 w-full bg-slate-100 dark:bg-slate-800/80 flex flex-col items-center justify-center gap-2.5 p-3">
                   <Film className="h-8 w-8 text-slate-400" />
+                  <button
+                    type="button"
+                    disabled={fetchingCardId === m.id}
+                    onClick={() => handleFetchCardPoster(m)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2f7cf6]/15 px-3 py-1.5 text-[11px] font-semibold text-[#2f7cf6] hover:bg-[#2f7cf6]/25 transition disabled:opacity-60"
+                  >
+                    <Sparkles className={`h-3.5 w-3.5 ${fetchingCardId === m.id ? 'animate-pulse' : ''}`} />
+                    {fetchingCardId === m.id ? 'Finding...' : 'Fetch Poster'}
+                  </button>
                 </div>
               )}
               <div className="p-4 flex-1 flex flex-col justify-between gap-3">
@@ -222,8 +298,25 @@ export const MovieCollectionPage: React.FC = () => {
             </div>
           </div>
           <div>
-            <label className="label">Poster URL (optional)</label>
-            <input className="input" placeholder="https://..." value={form.poster_url} onChange={(e) => setForm({ ...form, poster_url: e.target.value })} />
+            <div className="flex items-center justify-between mb-1">
+              <label className="label mb-0">Poster URL (auto-fetched if left blank)</label>
+              <button
+                type="button"
+                disabled={findingPoster}
+                onClick={handlePreviewPoster}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2f7cf6] hover:underline disabled:opacity-60"
+              >
+                <Sparkles className={`h-3 w-3 ${findingPoster ? 'animate-pulse' : ''}`} />
+                {findingPoster ? 'Searching...' : 'Auto-Find Poster'}
+              </button>
+            </div>
+            <input className="input" placeholder="Leave blank to auto-fetch or paste https://..." value={form.poster_url} onChange={(e) => setForm({ ...form, poster_url: e.target.value })} />
+            {form.poster_url && (
+              <div className="mt-2 flex items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-800 p-2">
+                <img src={form.poster_url} alt="Poster preview" className="h-16 w-12 rounded-lg object-cover bg-slate-900 shrink-0" />
+                <span className="text-xs text-emerald-500 font-medium">Poster ready!</span>
+              </div>
+            )}
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={form.watched} onChange={(e) => setForm({ ...form, watched: e.target.checked })} />
@@ -231,7 +324,9 @@ export const MovieCollectionPage: React.FC = () => {
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setShowAdd(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Add Movie</button>
+            <button type="submit" disabled={savingMovie} className="btn-primary">
+              {savingMovie ? 'Adding...' : 'Add Movie'}
+            </button>
           </div>
         </form>
       </Modal>

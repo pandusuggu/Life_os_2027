@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 from app.auth import get_current_user
 from app.database import get_db
 from app.schemas import MovieCreate, MovieSkipRequest, MovieUpdate, MovieWatchConfirm
+from app.services.movie_poster_service import fetch_movie_poster
 from app.services.movie_service import get_current_weekend_selection, pick_random_weekend_movie
 from app.utils import serialize_doc, serialize_list, today_str, weekend_key
 
@@ -57,18 +58,65 @@ async def list_movies(
     }
 
 
+@router.get("/poster-preview")
+async def preview_movie_poster(
+    title: str = Query(..., min_length=1),
+    release_year: int | None = Query(default=None),
+    language: str | None = Query(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    poster_url = await fetch_movie_poster(title, release_year, language)
+    return {"poster_url": poster_url}
+
+
 @router.post("", status_code=status.HTTP_201_CREATED)
 async def add_movie(payload: MovieCreate, current_user: dict = Depends(get_current_user)):
     db = get_db()
+    data = payload.model_dump()
+    data["title"] = payload.title.strip()
+    if not (data.get("poster_url") or "").strip():
+        found_poster = await fetch_movie_poster(
+            data["title"],
+            data.get("release_year"),
+            data.get("language"),
+        )
+        if found_poster:
+            data["poster_url"] = found_poster
     doc = {
         "user_id": str(current_user["_id"]),
-        **payload.model_dump(),
-        "title": payload.title.strip(),
+        **data,
         "created_at": datetime.now(timezone.utc),
     }
     res = await db.movie_collection.insert_one(doc)
     doc["_id"] = res.inserted_id
     return serialize_doc(doc)
+
+
+@router.post("/{movie_id}/fetch-poster")
+async def refresh_movie_poster(
+    movie_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    db = get_db()
+    user_id = str(current_user["_id"])
+    try:
+        oid = ObjectId(movie_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid movie ID")
+    existing = await db.movie_collection.find_one({"_id": oid, "user_id": user_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Movie not found")
+
+    poster_url = await fetch_movie_poster(
+        existing.get("title", ""),
+        existing.get("release_year"),
+        existing.get("language"),
+    )
+    if not poster_url:
+        raise HTTPException(status_code=404, detail="No matching movie poster found. Try pasting a poster URL manually.")
+
+    await db.movie_collection.update_one({"_id": oid}, {"$set": {"poster_url": poster_url}})
+    return serialize_doc(await db.movie_collection.find_one({"_id": oid}))
 
 
 @router.patch("/{movie_id}")

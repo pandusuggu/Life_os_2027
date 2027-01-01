@@ -52,6 +52,15 @@ class DailyTaskToggle(BaseModel):
     notes: str | None = None
 
 
+class DailyTaskUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    category: str | None = None
+    group: Literal["morning", "study", "additional", "custom"] | None = None
+    target: str | None = None
+    mandatory: bool | None = None
+    xp_reward: int | None = Field(default=None, ge=0, le=100)
+
+
 # ---------- Study Sessions & Timer ----------
 
 class StudyTimerStart(BaseModel):

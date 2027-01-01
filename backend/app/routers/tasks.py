@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.schemas import DailyTaskCreate, DailyTaskToggle
+from app.schemas import DailyTaskCreate, DailyTaskToggle, DailyTaskUpdate
 from app.services.daily_service import (
     ensure_daily_tasks,
     recompute_daily_summary,
@@ -18,6 +18,7 @@ from app.services.gamification import (
     evaluate_achievements,
     get_total_xp,
     recalculate_streaks,
+    revoke_xp,
 )
 from app.utils import serialize_doc, today_str
 
@@ -96,6 +97,44 @@ async def toggle_task(
     }
 
 
+@router.patch("/{task_id}")
+async def update_task(
+    task_id: str,
+    payload: DailyTaskUpdate,
+    current_user: dict = Depends(get_current_user),
+):
+    db = get_db()
+    user_id = str(current_user["_id"])
+    try:
+        oid = ObjectId(task_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid task ID")
+
+    task = await db.daily_tasks.find_one({"_id": oid, "user_id": user_id})
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found")
+
+    updates = payload.model_dump(exclude_none=True)
+    if "title" in updates:
+        updates["title"] = updates["title"].strip()
+    if updates:
+        await db.daily_tasks.update_one({"_id": oid}, {"$set": updates})
+        # Keep XP transaction in sync if reward changed on an already-completed task
+        if "xp_reward" in updates and task.get("completed"):
+            tx_key = task.get("activity_key") or f"custom_{task['_id']}"
+            await db.xp_transactions.update_one(
+                {"user_id": user_id, "date": task["date"], "activity_key": tx_key},
+                {"$set": {"amount": int(updates["xp_reward"])}},
+            )
+
+    await recompute_daily_summary(current_user, task["date"])
+    user_settings = current_user.get("settings") or {}
+    await recalculate_streaks(user_id, user_settings.get("timezone", "Asia/Kolkata"), user_settings.get("rest_days", []))
+    await evaluate_achievements(user_id, user_settings.get("timezone", "Asia/Kolkata"))
+    updated = await db.daily_tasks.find_one({"_id": oid})
+    return serialize_doc(updated)
+
+
 @router.delete("/{task_id}")
 async def delete_task(
     task_id: str,
@@ -111,10 +150,18 @@ async def delete_task(
     task = await db.daily_tasks.find_one({"_id": oid, "user_id": user_id})
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    if not task.get("is_custom"):
-        raise HTTPException(status_code=400, detail="Predefined routine tasks cannot be deleted.")
 
-    await db.daily_tasks.delete_one({"_id": oid})
+    # Revoke XP if the deleted task was completed
+    if task.get("completed"):
+        tx_key = task.get("activity_key") or f"custom_{task['_id']}"
+        await revoke_xp(user_id, task["date"], tx_key)
+
+    if task.get("is_custom"):
+        await db.daily_tasks.delete_one({"_id": oid})
+    else:
+        # Soft-delete predefined tasks so ensure_daily_tasks won't recreate them for this day
+        await db.daily_tasks.update_one({"_id": oid}, {"$set": {"hidden": True, "completed": False}})
+
     await recompute_daily_summary(current_user, task["date"])
     user_settings = current_user.get("settings") or {}
     await recalculate_streaks(user_id, user_settings.get("timezone", "Asia/Kolkata"), user_settings.get("rest_days", []))

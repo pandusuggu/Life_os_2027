@@ -69,7 +69,9 @@ async def ensure_daily_tasks(user: dict[str, Any], date_str: str) -> list[dict[s
         except DuplicateKeyError:
             pass
 
-    tasks = await db.daily_tasks.find({"user_id": user_id, "date": date_str}).sort("order", 1).to_list(length=200)
+    tasks = await db.daily_tasks.find(
+        {"user_id": user_id, "date": date_str, "hidden": {"$ne": True}}
+    ).sort("order", 1).to_list(length=200)
     return serialize_list(tasks)
 
 
@@ -78,7 +80,9 @@ async def recompute_daily_summary(user: dict[str, Any], date_str: str) -> dict[s
     db = get_db()
     user_id = str(user["_id"])
 
-    tasks = await db.daily_tasks.find({"user_id": user_id, "date": date_str}).to_list(length=200)
+    tasks = await db.daily_tasks.find(
+        {"user_id": user_id, "date": date_str, "hidden": {"$ne": True}}
+    ).to_list(length=200)
     total_tasks = len(tasks)
     completed_tasks = sum(1 for t in tasks if t.get("completed"))
 
